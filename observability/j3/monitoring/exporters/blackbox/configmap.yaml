@@ -1,0 +1,28 @@
+
+apiVersion: v1
+kind: ConfigMap
+
+metadata:
+  name: mlops-blackbox-exporter
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: blackbox-exporter
+    app.kubernetes.io/part-of: mlops-observability
+
+data:
+  blackbox.yml: |
+    modules:
+
+      mlflow_health:
+        prober: http
+        timeout: 5s
+
+        http:
+          method: GET
+          valid_status_codes: [200]
+          preferred_ip_protocol: ip4
+          ip_protocol_fallback: false
+          follow_redirects: false
+
+          fail_if_body_not_matches_regexp:
+            - '^OK$'

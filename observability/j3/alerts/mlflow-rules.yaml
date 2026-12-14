@@ -1,0 +1,286 @@
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+
+metadata:
+  name: mlops-mlflow-alerts
+  namespace: monitoring
+  labels:
+    release: monitoring
+    app.kubernetes.io/part-of: mlops-observability
+
+spec:
+  groups:
+
+    - name: mlops.mlflow.rules
+      interval: 60s
+
+      rules:
+
+        # 1. Collecte Blackbox indisponible
+
+        - alert: MLOpsMlflowProbeCollectionUnavailable
+
+          expr: |
+            (
+              max(
+                up{job="mlops-mlflow-health"}
+                and on(job, instance)
+                probe_success{job="mlops-mlflow-health"}
+              )
+              or vector(0)
+            ) == 0
+
+          for: 3m
+
+          labels:
+            severity: critical
+            component: mlflow
+            scope: mlops
+
+          annotations:
+            summary: "Collecte de la sonde MLflow indisponible"
+            description: >-
+              Prometheus ne collecte plus correctement les
+              resultats de la sonde Blackbox MLflow depuis
+              au moins 3 minutes.
+
+
+        # 2. Echec de la sonde HTTP
+
+        - alert: MLOpsMlflowHealthProbeFailed
+
+          expr: |
+            min(
+              probe_success{job="mlops-mlflow-health"}
+              and on(job, instance)
+              (up{job="mlops-mlflow-health"} == 1)
+            ) == 0
+
+          for: 2m
+
+          labels:
+            severity: critical
+            component: mlflow
+            scope: mlops
+
+          annotations:
+            summary: "Echec de la sonde HTTP MLflow"
+            description: >-
+              La collecte Blackbox fonctionne, mais la
+              sonde MLflow echoue depuis au moins 2 minutes.
+              Verifier HTTP, DNS, connectivite et contenu.
+
+
+        # 3. Latence HTTP excessive
+
+        - alert: MLOpsMlflowHealthProbeSlow
+
+          expr: |
+            max(
+              probe_duration_seconds{job="mlops-mlflow-health"}
+              and on(job, instance)
+              (probe_success{job="mlops-mlflow-health"} == 1)
+              and on(job, instance)
+              (up{job="mlops-mlflow-health"} == 1)
+            ) > 0.5
+
+          for: 5m
+
+          labels:
+            severity: warning
+            component: mlflow
+            scope: mlops
+
+          annotations:
+            summary: "Sonde MLflow anormalement lente"
+            description: >-
+              La latence de la sonde /health depasse
+              500 ms depuis au moins 5 minutes.
+              Valeur actuelle : {{ $value | humanizeDuration }}.
+
+
+        # 4. Repliques indisponibles
+
+        - alert: MLOpsMlflowReplicasUnavailable
+
+          expr: |
+            (
+              max by (namespace, deployment) (
+                kube_deployment_spec_replicas{
+                  namespace="mlops",
+                  deployment="mlflow"
+                }
+              )
+              -
+              max by (namespace, deployment) (
+                kube_deployment_status_replicas_available{
+                  namespace="mlops",
+                  deployment="mlflow"
+                }
+              )
+            ) > 0
+
+          for: 3m
+
+          labels:
+            severity: critical
+            component: mlflow
+            scope: mlops
+
+          annotations:
+            summary: "Repliques MLflow indisponibles"
+            description: >-
+              Le nombre de repliques disponibles est
+              inferieur au nombre souhaite depuis
+              au moins 3 minutes.
+
+
+        # 5. Pression memoire - warning
+
+        - alert: MLOpsMlflowMemoryHigh
+
+          expr: |
+            100 *
+            max by (namespace, pod, container) (
+              container_memory_working_set_bytes{
+                namespace="mlops",
+                pod=~"mlflow-.*",
+                container="mlflow"
+              }
+            )
+            /
+            (
+              max by (namespace, pod, container) (
+                kube_pod_container_resource_limits{
+                  namespace="mlops",
+                  pod=~"mlflow-.*",
+                  container="mlflow",
+                  resource="memory",
+                  unit="byte"
+                }
+              ) > 0
+            ) >= 80
+
+          for: 5m
+
+          labels:
+            severity: warning
+            component: mlflow
+            scope: mlops
+
+          annotations:
+            summary: "Utilisation memoire MLflow elevee"
+            description: >-
+              Le pod {{ $labels.pod }} utilise
+              {{ printf "%.1f" $value }} % de sa limite
+              memoire depuis au moins 5 minutes.
+
+
+        # 6. Pression memoire - critical
+
+        - alert: MLOpsMlflowMemoryCritical
+
+          expr: |
+            100 *
+            max by (namespace, pod, container) (
+              container_memory_working_set_bytes{
+                namespace="mlops",
+                pod=~"mlflow-.*",
+                container="mlflow"
+              }
+            )
+            /
+            (
+              max by (namespace, pod, container) (
+                kube_pod_container_resource_limits{
+                  namespace="mlops",
+                  pod=~"mlflow-.*",
+                  container="mlflow",
+                  resource="memory",
+                  unit="byte"
+                }
+              ) > 0
+            ) >= 90
+
+          for: 3m
+
+          labels:
+            severity: critical
+            component: mlflow
+            scope: mlops
+
+          annotations:
+            summary: "Utilisation memoire MLflow critique"
+            description: >-
+              Le pod {{ $labels.pod }} utilise
+              {{ printf "%.1f" $value }} % de sa limite
+              memoire depuis au moins 3 minutes.
+              Risque de terminaison OOMKilled.
+
+
+        # 7. Nouveau redemarrage
+
+        - alert: MLOpsMlflowContainerRestarted
+
+          expr: |
+            max by (namespace, pod, container) (
+              increase(
+                kube_pod_container_status_restarts_total{
+                  namespace="mlops",
+                  pod=~"mlflow-.*",
+                  container="mlflow"
+                }[10m]
+              )
+            ) > 0
+
+          labels:
+            severity: warning
+            component: mlflow
+            scope: mlops
+
+          annotations:
+            summary: "Nouveau redemarrage MLflow"
+            description: >-
+              Un redemarrage du conteneur MLflow
+              dans le pod {{ $labels.pod }} a ete
+              detecte sur les 10 dernieres minutes.
+
+
+        # 8. OOMKilled recent
+
+        - alert: MLOpsMlflowRecentOOMKilled
+
+          expr: |
+            (
+              max by (namespace, pod, container) (
+                kube_pod_container_status_last_terminated_reason{
+                  namespace="mlops",
+                  pod=~"mlflow-.*",
+                  container="mlflow",
+                  reason="OOMKilled"
+                }
+              ) == 1
+            )
+            and on(namespace, pod, container)
+            (
+              max by (namespace, pod, container) (
+                kube_pod_container_status_last_terminated_timestamp{
+                  namespace="mlops",
+                  pod=~"mlflow-.*",
+                  container="mlflow"
+                }
+              ) > (time() - 600)
+            )
+
+          labels:
+            severity: critical
+            component: mlflow
+            scope: mlops
+
+          annotations:
+            summary: "Terminaison OOMKilled recente de MLflow"
+            description: >-
+              La derniere terminaison du conteneur MLflow
+              dans le pod {{ $labels.pod }} est de type
+              OOMKilled et date de moins de 10 minutes.

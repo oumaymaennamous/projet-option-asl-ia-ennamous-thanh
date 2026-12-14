@@ -1,0 +1,22 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: postgres-exporter
+  namespace: mlops
+  labels:
+    release: monitoring
+
+spec:
+  selector:
+    matchLabels:
+      app: postgres-exporter
+
+  namespaceSelector:
+    matchNames:
+      - mlops
+
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 60s
+      scrapeTimeout: 10s

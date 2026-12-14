@@ -1,0 +1,80 @@
+
+apiVersion: batch/v1
+kind: Job
+
+metadata:
+  name: observability-test-failure
+  namespace: mlops
+
+  labels:
+    app.kubernetes.io/name: observability-test
+    app.kubernetes.io/part-of: mlops-observability
+    purpose: monitoring-validation
+    scenario: failure
+
+spec:
+  completions: 1
+  parallelism: 1
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 7200
+
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: observability-test
+        app.kubernetes.io/part-of: mlops-observability
+        purpose: monitoring-validation
+        scenario: failure
+
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+
+      nodeSelector:
+        kubernetes.io/hostname: k3s-server-3
+
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+
+      containers:
+        - name: test-worker
+
+          image: busybox:1.37.0
+          imagePullPolicy: IfNotPresent
+
+          command:
+            - /bin/sh
+            - -c
+
+          args:
+            - |
+              echo "[INFO] Failure validation started"
+
+              for step in 1 2 3 4; do
+                echo "[INFO] Progress: ${step}/4"
+                sleep 30
+              done
+
+              echo "[ERROR] Intentional execution failure"
+
+              exit 1
+
+          resources:
+            requests:
+              cpu: 5m
+              memory: 8Mi
+            limits:
+              cpu: 20m
+              memory: 16Mi
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL

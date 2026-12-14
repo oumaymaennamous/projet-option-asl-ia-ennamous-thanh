@@ -1,0 +1,35 @@
+
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+
+metadata:
+  name: mlflow-health
+  namespace: monitoring
+  labels:
+    release: monitoring
+    app.kubernetes.io/part-of: mlops-observability
+
+spec:
+  jobName: mlops-mlflow-health
+
+  interval: 60s
+  scrapeTimeout: 10s
+
+  module: mlflow_health
+
+  prober:
+    url: mlops-blackbox-exporter.monitoring.svc:9115
+    scheme: http
+    path: /probe
+
+  targets:
+    staticConfig:
+
+      static:
+        - http://mlflow.mlops.svc:5000/health
+
+      labels:
+        component: mlflow
+        target_namespace: mlops
+        target_service: mlflow
+        probe_type: health
