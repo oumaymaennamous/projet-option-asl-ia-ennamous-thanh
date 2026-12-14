@@ -1,0 +1,86 @@
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+
+metadata:
+  name: mlops-jobs-alerts
+  namespace: monitoring
+
+  labels:
+    release: monitoring
+    app.kubernetes.io/part-of: mlops-observability
+
+spec:
+  groups:
+
+    - name: mlops.jobs.rules
+      interval: 60s
+
+      rules:
+
+        # 1. Echec definitif d'un Job
+        - alert: MLOpsJobFailed
+
+          expr: |
+            max by(namespace, job_name) (
+              kube_job_failed{
+                namespace="mlops",
+                condition="true"
+              }
+            ) == 1
+
+          for: 1m
+
+          labels:
+            severity: critical
+            component: jobs
+            scope: mlops
+
+          annotations:
+            summary: "Echec du Job {{ $labels.job_name }}"
+
+            description: >-
+              Le Job {{ $labels.job_name }} du namespace
+              {{ $labels.namespace }} est en echec definitif.
+              Verifier les pods associes et leurs journaux.
+
+
+        # 2. Duree excessive d'un Job actif
+        - alert: MLOpsJobRunningTooLong
+
+          expr: |
+            (
+              time()
+              -
+              max by(namespace, job_name) (
+                kube_job_status_start_time{
+                  namespace="mlops"
+                }
+              )
+            ) > 1800
+
+            and on(namespace, job_name)
+
+            (
+              max by(namespace, job_name) (
+                kube_job_status_active{
+                  namespace="mlops"
+                }
+              ) > 0
+            )
+
+          for: 5m
+
+          labels:
+            severity: warning
+            component: jobs
+            scope: mlops
+
+          annotations:
+            summary: "Job {{ $labels.job_name }} trop long"
+
+            description: >-
+              Le Job {{ $labels.job_name }} est actif
+              depuis plus de 30 minutes.
+              Verifier sa progression et sa consommation
+              de ressources.

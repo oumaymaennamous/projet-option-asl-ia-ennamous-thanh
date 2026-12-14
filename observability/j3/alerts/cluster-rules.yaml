@@ -1,0 +1,214 @@
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+
+metadata:
+  name: mlops-cluster-alerts
+  namespace: monitoring
+
+  labels:
+    release: monitoring
+    app.kubernetes.io/part-of: mlops-observability
+
+spec:
+  groups:
+
+    - name: mlops.cluster.rules
+      interval: 60s
+
+      rules:
+
+        # 1. Pression CPU
+        - alert: MLOpsNodeCPUContention
+
+          expr: |
+            max by(instance) (
+              100 * rate(
+                node_pressure_cpu_waiting_seconds_total{
+                  job="node-exporter"
+                }[5m]
+              )
+            ) > 25
+
+          for: 5m
+
+          labels:
+            severity: warning
+            component: infrastructure
+            scope: cluster
+
+          annotations:
+            summary: "Forte contention CPU sur {{ $labels.instance }}"
+            description: >-
+              La pression CPU PSI depasse 25%.
+              Valeur actuelle : {{ printf "%.2f" $value }}%.
+
+
+        # 2. CPU steal
+        - alert: MLOpsNodeCPUStealHigh
+
+          expr: |
+            100 * avg by(instance) (
+              rate(node_cpu_seconds_total{
+                job="node-exporter",
+                mode="steal"
+              }[5m])
+            ) > 8
+
+          for: 5m
+
+          labels:
+            severity: warning
+            component: infrastructure
+            scope: cluster
+
+          annotations:
+            summary: "CPU steal eleve sur {{ $labels.instance }}"
+            description: >-
+              Le CPU steal depasse 8%.
+              Valeur actuelle : {{ printf "%.2f" $value }}%.
+              Verifier la contention au niveau hyperviseur.
+
+
+        # 3. Pression IO
+        - alert: MLOpsNodeIOPressureHigh
+
+          expr: |
+            max by(instance) (
+              100 * rate(
+                node_pressure_io_stalled_seconds_total{
+                  job="node-exporter"
+                }[5m]
+              )
+            ) > 10
+
+          for: 5m
+
+          labels:
+            severity: warning
+            component: infrastructure
+            scope: cluster
+
+          annotations:
+            summary: "Forte pression IO sur {{ $labels.instance }}"
+            description: >-
+              La pression IO PSI full depasse 10%.
+              Valeur actuelle : {{ printf "%.2f" $value }}%.
+              Verifier les latences du stockage.
+
+
+        # 4. Pression memoire preventive
+        - alert: MLOpsNodeMemoryWarning
+
+          expr: |
+            max by(instance) (
+              100 * (
+                1 -
+                node_memory_MemAvailable_bytes{
+                  job="node-exporter"
+                }
+                /
+                node_memory_MemTotal_bytes{
+                  job="node-exporter"
+                }
+              )
+            ) > 85
+
+          for: 10m
+
+          labels:
+            severity: warning
+            component: infrastructure
+            scope: cluster
+
+          annotations:
+            summary: "Memoire elevee sur {{ $labels.instance }}"
+            description: >-
+              La memoire utilisee depasse 85%.
+              Valeur actuelle : {{ printf "%.2f" $value }}%.
+              Verifier la marge disponible avant tout deploiement.
+
+
+        # 5. Instabilite Longhorn
+        - alert: MLOpsLonghornFrequentRestarts
+
+          expr: |
+            sum(
+              max by(namespace,pod,container,uid) (
+                increase(
+                  kube_pod_container_status_restarts_total{
+                    namespace="longhorn-system",
+                    job="kube-state-metrics"
+                  }[15m]
+                )
+              )
+            ) >= 5
+
+          for: 5m
+
+          labels:
+            severity: warning
+            component: longhorn
+            scope: cluster
+
+          annotations:
+            summary: "Redemarrages frequents des composants Longhorn"
+            description: >-
+              Au moins 5 redemarrages estimes sur 15 minutes.
+              Valeur actuelle : {{ printf "%.2f" $value }}.
+              Examiner le dashboard Cluster Diagnostics.
+
+
+        # 6. Echecs intermittents de collecte API
+        - alert: MLOpsAPIIntermittentFailures
+
+          expr: |
+            (
+              100 * avg_over_time(
+                up{job="apiserver"}[30m]
+              ) < 95
+            )
+            and
+            (
+              count_over_time(
+                up{job="apiserver"}[30m]
+              ) >= 25
+            )
+
+          for: 5m
+
+          labels:
+            severity: warning
+            component: apiserver
+            scope: cluster
+
+          annotations:
+            summary: "Collecte API instable sur {{ $labels.instance }}"
+            description: >-
+              Moins de 95% des collectes API ont reussi
+              sur les 30 dernieres minutes.
+              Taux actuel : {{ printf "%.2f" $value }}%.
+
+
+        # 7. Perte totale de collecte API
+        - alert: MLOpsAPICollectionUnavailable
+
+          expr: |
+            (
+              count(up{job="apiserver"} == 1)
+              or vector(0)
+            ) == 0
+
+          for: 3m
+
+          labels:
+            severity: critical
+            component: apiserver
+            scope: cluster
+
+          annotations:
+            summary: "Aucune cible API Kubernetes collectee"
+            description: >-
+              Prometheus ne collecte correctement aucune
+              cible API Kubernetes depuis 3 minutes.
+              Verifier les API servers, etcd et le reseau.

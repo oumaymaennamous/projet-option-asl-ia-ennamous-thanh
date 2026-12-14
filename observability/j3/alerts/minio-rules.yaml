@@ -1,0 +1,252 @@
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+
+metadata:
+  name: mlops-minio-alerts
+  namespace: monitoring
+  labels:
+    release: monitoring
+    app.kubernetes.io/part-of: mlops-observability
+
+spec:
+  groups:
+    - name: mlops.minio.rules
+      interval: 60s
+
+      rules:
+
+        # ==================================================
+        # 1. Disponibilite de la collecte
+        # ==================================================
+
+        - alert: MLOpsMinioMetricsUnavailable
+
+          # Compter les scopes distincts operationnels.
+          # vector(0) couvre la disparition totale des cibles.
+          expr: |
+            (
+              count(
+                count by (metrics_scope) (
+                  up{
+                    namespace="mlops",
+                    service="minio-metrics",
+                    metrics_scope=~"cluster|node|bucket|resource"
+                  } == 1
+                )
+              ) or vector(0)
+            ) < 4
+
+          for: 3m
+
+          labels:
+            severity: critical
+            component: minio
+            scope: mlops
+
+          annotations:
+            summary: "Collecte des metriques MinIO degradee"
+            description: >-
+              Seulement {{ $value }} endpoint(s) MinIO
+              sur les quatre attendus sont operationnels.
+              Verifier les cibles Prometheus,
+              le ServiceMonitor et l'authentification.
+
+
+        # ==================================================
+        # 2. Sante du service MinIO
+        # ==================================================
+
+        - alert: MLOpsMinioUnhealthy
+
+          expr: |
+            min(
+              minio_cluster_health_status{
+                namespace="mlops",
+                service="minio-metrics",
+                metrics_scope="cluster"
+              }
+            ) == 0
+
+          for: 2m
+
+          labels:
+            severity: critical
+            component: minio
+            scope: mlops
+
+          annotations:
+            summary: "MinIO signale un etat de sante degrade"
+            description: >-
+              MinIO rapporte un indicateur de sante
+              egal a zero depuis au moins deux minutes.
+              Verifier son stockage, son reseau
+              et les journaux du service.
+
+
+        # ==================================================
+        # 3. Disponibilite des disques
+        # ==================================================
+
+        - alert: MLOpsMinioDriveOffline
+
+          expr: |
+            max(
+              minio_cluster_drive_offline_total{
+                namespace="mlops",
+                service="minio-metrics",
+                metrics_scope="cluster"
+              }
+            ) > 0
+
+          for: 2m
+
+          labels:
+            severity: critical
+            component: minio
+            scope: mlops
+
+          annotations:
+            summary: "Disque MinIO indisponible"
+            description: >-
+              MinIO rapporte {{ $value }} disque(s)
+              hors ligne depuis au moins deux minutes.
+              Verifier le PVC et le stockage Longhorn.
+
+
+        # ==================================================
+        # 4. Utilisation elevee du stockage
+        # ==================================================
+
+        - alert: MLOpsMinioStorageHigh
+
+          expr: |
+            (
+              100 * (
+                1 -
+                minio_cluster_capacity_usable_free_bytes{
+                  namespace="mlops",
+                  service="minio-metrics",
+                  metrics_scope="cluster"
+                }
+                /
+                minio_cluster_capacity_usable_total_bytes{
+                  namespace="mlops",
+                  service="minio-metrics",
+                  metrics_scope="cluster"
+                }
+              )
+            ) >= 80
+
+          for: 5m
+
+          labels:
+            severity: warning
+            component: minio
+            scope: mlops
+
+          annotations:
+            summary: "Utilisation elevee du stockage MinIO"
+            description: >-
+              Le stockage utilisable de MinIO est occupe
+              a {{ printf "%.2f" $value }} %.
+              Le seuil de 80 % est atteint
+              depuis au moins cinq minutes.
+
+
+        # ==================================================
+        # 5. Utilisation critique du stockage
+        # ==================================================
+
+        - alert: MLOpsMinioStorageCritical
+
+          expr: |
+            (
+              100 * (
+                1 -
+                minio_cluster_capacity_usable_free_bytes{
+                  namespace="mlops",
+                  service="minio-metrics",
+                  metrics_scope="cluster"
+                }
+                /
+                minio_cluster_capacity_usable_total_bytes{
+                  namespace="mlops",
+                  service="minio-metrics",
+                  metrics_scope="cluster"
+                }
+              )
+            ) >= 90
+
+          for: 3m
+
+          labels:
+            severity: critical
+            component: minio
+            scope: mlops
+
+          annotations:
+            summary: "Capacite de stockage MinIO critique"
+            description: >-
+              Le stockage utilisable de MinIO est occupe
+              a {{ printf "%.2f" $value }} %.
+              Le seuil critique de 90 % est atteint
+              depuis au moins trois minutes.
+
+
+        # ==================================================
+        # 6. Erreurs d'entree/sortie disque
+        # ==================================================
+
+        - alert: MLOpsMinioDriveIOError
+
+          expr: |
+            increase(
+              minio_node_drive_errors_ioerror{
+                namespace="mlops",
+                service="minio-metrics",
+                metrics_scope="node"
+              }[5m]
+            ) > 0
+
+          labels:
+            severity: warning
+            component: minio
+            scope: mlops
+
+          annotations:
+            summary: "Nouvelle erreur I/O MinIO"
+            description: >-
+              Une augmentation du compteur d'erreurs I/O
+              a ete detectee sur le disque {{ $labels.drive }}
+              au cours des cinq dernieres minutes.
+              Verifier MinIO et le stockage Longhorn.
+
+
+        # ==================================================
+        # 7. Timeouts disque
+        # ==================================================
+
+        - alert: MLOpsMinioDriveTimeout
+
+          expr: |
+            increase(
+              minio_node_drive_errors_timeout{
+                namespace="mlops",
+                service="minio-metrics",
+                metrics_scope="node"
+              }[5m]
+            ) > 0
+
+          labels:
+            severity: warning
+            component: minio
+            scope: mlops
+
+          annotations:
+            summary: "Nouveau timeout disque MinIO"
+            description: >-
+              Une augmentation du compteur de timeouts
+              a ete detectee sur le disque {{ $labels.drive }}
+              au cours des cinq dernieres minutes.
+              Verifier les performances du stockage.
