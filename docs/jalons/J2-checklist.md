@@ -17,10 +17,10 @@ La preuve PostgreSQL couvre la recréation du pod et la conservation de son PVC.
 ## MLflow — préparation de J3, hors critères de livraison J2
 
 - [x] POC local : quatre runs sur un serveur MLflow local avec SQLite et artefacts locaux — [README ML](../../ml/README.md) et [captures du POC](preuves/).
-- [ ] Serveur MLflow déployé sur K3s : non réalisé selon le [journal du 20/11](../journal/2026-11-20.md).
-- [ ] Intégration du serveur MLflow du cluster à PostgreSQL et MinIO, puis premier run : à réaliser pour J3.
+- [ ] Serveur MLflow déployé sur K3s : non réalisé au 20/11 selon le [journal du 20/11](../journal/2026-11-20.md) (réalisé ensuite pour J3, voir [`J3-checklist.md`](J3-checklist.md)).
+- [ ] Intégration du serveur MLflow du cluster à PostgreSQL et MinIO, puis premier run : à réaliser pour J3 (réalisé ensuite, voir [`preuves/mlflow.md`](preuves/mlflow.md)).
 
-Le dépôt prouve actuellement un POC local avec SQLite et des artefacts locaux. Il ne contient pas de preuve du POC « proxy mode + PostgreSQL + MinIO local » ni du fichier `preuves/mlflow-local-postgres.md` ; ne pas présenter cette intégration comme réalisée.
+Au 20/11, le dépôt prouvait uniquement un POC local avec SQLite et des artefacts locaux. Le déploiement de MLflow sur K3s relié à PostgreSQL et MinIO a été réalisé et validé dans le cadre du jalon J3.
 
 ## Versions MinIO
 
