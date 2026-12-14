@@ -1,245 +1,55 @@
-# Architecture v0 — Plateforme MLOps : MLflow sur Kubernetes
+# Architecture générale — J1
 
-- **Date :** 6 novembre 2026
-- **Équipe :** Oumayma Ennamous, Thanh Tu Vo et Marwa Boumour
-- **Statut :** Proposition d'architecture à valider en groupe
-- **Référence :** Sujet 4 — Plateforme MLOps : MLflow sur Kubernetes
+**Sujet 4 · Plateforme MLOps avec MLflow sur Kubernetes**  
+**Équipe · Oumayma Ennamous, Thanh Tu Vo et Marwa Boumour**
 
-## 1. Objectif et périmètre
+Ce document présente l’architecture générale retenue pour le cadrage J1. Il décrit la cible commune, du suivi des entraînements à la supervision de la plateforme.
 
-L'objectif du projet est de mettre en place une plateforme MLOps basée sur Kubernetes permettant de suivre, comparer et gérer le cycle de vie des expériences et des modèles de Machine Learning avec MLflow.
+## 1. Infrastructure cible
 
-La plateforme doit permettre de :
-- Déployer un cluster Kubernetes avec K3s.
-- Déployer PostgreSQL pour stocker les métadonnées MLflow.
-- Déployer MinIO pour stocker les modèles et les artefacts.
-- Installer MLflow pour suivre les expériences, comparer les entraînements et gérer le registre des modèles.
-- Automatiser les entraînements et la recherche d'hyperparamètres au jalon J4.
-- Mettre en place une observabilité permettant de surveiller les composants, consulter les journaux, visualiser les métriques et détecter les incidents.
+La machine physique du laboratoire héberge trois VM Ubuntu Server via **QEMU/KVM et libvirt**. Les trois VM forment un seul cluster **K3s**. Chacune participe au plan de contrôle avec etcd embarqué et peut exécuter des pods. Ce choix permet de réserver les ressources de l’hôte aux VM et aux services du projet. Les décisions sont détaillées dans les [ADR-000](../adr/ADR-000-socle-kvm-libvirt.md) et [ADR-001](../adr/ADR-001-k3s-vs-kubeadm.md).
 
-L'interface de prédiction avec Streamlit et FastAPI constitue une extension optionnelle. Elle sera envisagée après la réalisation du cœur fonctionnel demandé.
-
-## 2. Infrastructure et architecture technique
-
-### 2.1. Infrastructure de virtualisation
-
-Conformément à l'ADR-000, la solution proposée repose sur Ubuntu, QEMU/KVM et libvirt pour créer et gérer les machines virtuelles.
-
-Cette solution évite d'ajouter la complexité d'une infrastructure OpenStack, qui n'est pas indispensable pour héberger le cluster Kubernetes du projet.
-
-L'architecture cible prévoit trois VM sur la machine physique :
-- Trois VM Ubuntu Server 24.04 LTS.
-- Une installation K3s server sur chaque VM.
-- Un datastore etcd embarqué pour assurer le quorum du cluster.
-- Les nœuds pourront également héberger les applications et les jobs d'entraînement.
-
-L'inventaire de la machine physique (CPU, RAM, disque et compatibilité KVM) reste à réaliser. Le dimensionnement définitif et la faisabilité des trois VM dépendront de cet inventaire.
-
-**Limite :** les trois VM étant hébergées sur une même machine physique, cette architecture peut tolérer certaines pannes de VM ou de nœud, mais ne garantit pas la haute disponibilité en cas de panne de l'hôte physique.
-
-### 2.2. Cluster Kubernetes et stockage
-
-Le cluster K3s sera organisé en namespaces afin de séparer les applications MLOps de la supervision :
-
-- `mlops` : MLflow, PostgreSQL, MinIO et jobs d'entraînement.
-- `monitoring` : Prometheus, Grafana, Alertmanager et, sous condition de ressources, Loki et Alloy.
-
-Conformément à l'ADR-002, PostgreSQL et MinIO seront déployés sous forme de StatefulSets avec des Services internes et des volumes persistants distincts.
-
-Longhorn est retenu dans la proposition actuelle pour gérer les volumes persistants avec trois réplicas répartis sur les trois nœuds, sous réserve des ressources et de l'espace disque disponibles. Une politique d'anti-affinité stricte sera utilisée pour répartir les réplicas entre les nœuds.
-
-Si Longhorn empêche le respect des contraintes du jalon, le plan B consiste à utiliser temporairement `local-path`, avec une perte de capacité de reprise sur un autre nœud clairement documentée.
-
-## 3. Architecture générale
-
-Le schéma suivant présente les principales couches de la plateforme et leurs interactions.
+Avant le déploiement, vérifier la RAM, le disque, les interfaces réseau et la prise en charge de KVM. Fixer les adresses des VM et vérifier leur connectivité. Trois membres etcd permettent de conserver le quorum après la perte d’une VM. La disponibilité du cluster reste liée à celle de la machine physique.
 
 ```mermaid
 flowchart TD
-    USER["Poste de travail<br/>Jupyter, kubectl, Helm"]
-    HOST["Machine physique<br/>Ubuntu + QEMU/KVM + libvirt"]
-
-    subgraph VMS["Trois VM Ubuntu Server 24.04"]
-        subgraph K3S["Cluster K3s — trois serveurs etcd"]
-            subgraph MLOPS["Namespace mlops"]
-                ML["MLflow Server"]
-                PG["PostgreSQL<br/>Backend Store"]
-                MIN["MinIO<br/>Artifact Store"]
-                JOB["Jobs d'entraînement"]
-                ML --> PG
-                ML --> MIN
-                JOB -->|"Runs, paramètres,<br/>métriques et modèles"| ML
-            end
-
-            subgraph MON["Namespace monitoring"]
-                PROM["Prometheus"]
-                GRAF["Grafana"]
-                AM["Alertmanager"]
-                LOKI["Loki — optionnel"]
-                ALLOY["Alloy — optionnel"]
-                PROM --> GRAF
-                PROM --> AM
-                LOKI --> GRAF
-                ALLOY --> LOKI
-            end
-        end
+    HOST["Hôte physique Ubuntu et KVM/libvirt"] --> VMS["3 VM Ubuntu · serveurs K3s et etcd"]
+    VMS --> ML
+    VMS --> PROM
+    TRAIN["Jupyter puis Job Kubernetes"] -->|"Paramètres, métriques, modèles"| ML
+    subgraph MLOPS["Namespace mlops"]
+        ML["MLflow Tracking et Model Registry"]
+        ML -->|"Métadonnées"| PG["PostgreSQL"]
+        ML -->|"Artefacts et modèles"| S3["MinIO · mlflow-artifacts"]
+        PG -->|"PVC dédié"| LH["Longhorn · 3 copies par volume"]
+        S3 -->|"PVC dédié"| LH
     end
-
-    USER -->|"Accès privé"| ML
-    USER -->|"Administration"| K3S
-    HOST --> VMS
-    PROM -.->|"Métriques"| ML
-    PROM -.->|"Métriques"| PG
-    PROM -.->|"Métriques"| MIN
-    PROM -.->|"Métriques Kubernetes"| K3S
-    ALLOY -.->|"Journaux"| MLOPS
+    subgraph MON["Namespace monitoring "]
+        PROM["Prometheus"]
+        PROM --> GRAF["Grafana · tableaux de bord"]
+        PROM --> AM["Alertmanager · notifications"]
+    end
+    VMS -.->|"Métriques des nœuds et des pods"| PROM
+    ML -.->|"Sonde de disponibilité"| PROM
+    ML -->|"Version de modèle validée"| KS["KServe · extension après J3"]
+    UI["Streamlit · extension après J3"] -->|"Requête de prédiction"| KS
 ```
 
-Les trois VM constituent un seul cluster K3s. Les composants applicatifs sont déployés dans les namespaces appropriés et peuvent être planifiés sur les nœuds selon les ressources disponibles.
+## 2. Entraînement, suivi et stockage
 
-Les communications entre les services de la plateforme se font principalement à l'intérieur du cluster. Les accès d'administration à Kubernetes, MLflow et Grafana sont limités au réseau privé ou à un accès contrôlé depuis le poste de travail.
+- **California Housing** sert au POC de Thanh Tu pour valider le suivi d’un entraînement de régression. **Telco Customer Churn** est le cas principal de J3, avec comparaison d’une régression logistique et d’une forêt aléatoire pour prédire le départ d’un client.
+- Le notebook, puis un Job Kubernetes, envoie les résultats à MLflow. MLflow Tracking conserve les paramètres et scores. Le Model Registry permet de versionner le modèle retenu et de documenter sa promotion.
+- **PostgreSQL** conserve les métadonnées de MLflow. **MinIO** fournit le stockage compatible S3 pour les fichiers et modèles dans le bucket `mlflow-artifacts`. Chaque service possède son propre volume persistant. **Longhorn** réplique chaque volume sur trois nœuds distincts. `local-path` reste le plan B si les ressources sont insuffisantes, avec des volumes attachés à leur nœud. Voir l’[ADR-002](../adr/ADR-002-stockage-mlflow.md).
+- **Après J3**, KServe expose une API de prédiction à partir d’une version validée du modèle. Streamlit collecte les informations du client, appelle cette API et affiche la prédiction.
 
-## 4. Fonctionnement de la plateforme MLOps
+## 3. Observabilité de la plateforme
 
-### 4.1. Entraînement et suivi des expériences
+**Prometheus** collecte les métriques du cluster et de ses charges. **Grafana** présente l’utilisation CPU/RAM/disque, l’état des pods et des Jobs, et la disponibilité de MLflow. **Alertmanager** transmet les alertes, par exemple lorsqu’un service devient indisponible ou qu’un Job échoue. Les scores des modèles et la comparaison des entraînements restent dans **MLflow**.
 
-Le développement et les premiers essais peuvent être réalisés depuis le poste de travail. Les entraînements destinés à la plateforme seront ensuite exécutés dans des Jobs Kubernetes.
+Au départ, les journaux sont consultés avec `kubectl logs`. **Loki et Alloy** restent optionnels et seront activés seulement si les mesures de RAM, de charge et de stockage laissent assez de marge. En cas de ressources limitées, réduire la collecte et la rétention de Prometheus. La démonstration doit montrer un tableau de bord, une alerte déclenchée et son retour à l’état normal. Voir l’[ADR-003](../adr/ADR-003-observabilite.md).
 
-Pour chaque entraînement :
-1. Le script charge les données et applique le prétraitement prévu.
-2. Le modèle est entraîné avec une configuration donnée.
-3. Les paramètres et les métriques (accuracy, precision, recall, F1-score, etc.) sont enregistrés dans MLflow.
-4. Le modèle entraîné et les fichiers associés sont envoyés dans le stockage des artefacts.
-5. Les résultats des différents runs sont comparés dans l'interface MLflow.
+## 4. Validation et limites
 
-### 4.2. Stockage et registre des modèles
+Les tests sur VMware ont confirmé la persistance d’une donnée PostgreSQL et d’un objet MinIO après recréation des pods. Le déploiement sur KVM/libvirt et la supervision restent à valider sur la machine du laboratoire. PostgreSQL et MinIO démarrent chacun avec une seule instance. Leur reprise peut entraîner une interruption. Les copies Longhorn partagent l’hôte physique, donc les sauvegardes doivent être conservées hors de cet hôte et leur restauration testée.
 
-MLflow utilise deux stockages complémentaires :
-
-- **PostgreSQL :** backend store contenant les métadonnées des expériences, des runs, des paramètres, des métriques et du registre.
-- **MinIO :** artifact store contenant les modèles entraînés, les fichiers et les autres artefacts.
-
-Le serveur MLflow assure l'accès aux deux stockages. Les artefacts sont gérés en mode proxy afin d'éviter de distribuer directement les identifiants MinIO aux clients.
-
-Après comparaison des expériences, un modèle pourra être enregistré dans le registre MLflow et une version retenue pourra être promue selon les critères définis par le groupe.
-
-### 4.3. Automatisation — J4
-
-Au jalon J4, les entraînements seront automatisés à l'aide de Jobs Kubernetes ou d'un mécanisme CI adapté.
-
-La plateforme devra permettre de :
-- Lancer plusieurs configurations d'entraînement.
-- Réaliser une recherche d'hyperparamètres.
-- Comparer les résultats obtenus.
-- Suivre la durée et l'état des jobs.
-- Enregistrer les résultats dans MLflow.
-
-## 5. Observabilité de la plateforme 
-
-L'observabilité fait partie intégrante de l'architecture dès le cadrage J1. Elle permet de surveiller le fonctionnement de la plateforme MLOps, de détecter les incidents et de mesurer ses performances.
-
-Un namespace Kubernetes distinct nommé `monitoring` sera utilisé pour isoler les composants de supervision du namespace applicatif `mlops`.
-
-### 5.1. Outils retenus
-
-| Outil | Rôle |
-|---|---|
-| Prometheus | Collecter et conserver les métriques techniques de la plateforme. |
-| Grafana | Visualiser les métriques et les journaux à travers des tableaux de bord. |
-| Alertmanager | Recevoir et gérer les alertes déclenchées par Prometheus. |
-| Loki — optionnel | Centraliser les journaux des applications et des composants Kubernetes. |
-| Alloy — optionnel | Collecter les journaux et les transmettre à Loki. |
-
-Prometheus, Grafana et Alertmanager constituent le socle principal de supervision. Loki et Alloy seront ajoutés uniquement si les ressources disponibles permettent leur fonctionnement sans dégrader les services MLOps.
-
-### 5.2. Composants surveillés
-
-La supervision portera sur les éléments suivants :
-
-| Élément | Indicateurs suivis |
-|---|---|
-| Nœuds K3s | CPU, mémoire, disque et disponibilité. |
-| Kubernetes | État des pods, redémarrages et état des volumes persistants. |
-| MLflow | Disponibilité du serveur, erreurs et temps de réponse. |
-| PostgreSQL | Disponibilité, connexions et activité de la base. |
-| MinIO | Disponibilité, capacité de stockage et métriques exposées. |
-| Jobs d'entraînement | État des jobs, succès, échecs et durée d'exécution. |
-
-Les métriques techniques seront collectées par Prometheus à partir des endpoints disponibles, des exporters et des métriques Kubernetes. Les logs seront centralisés avec Alloy et Loki si cette extension est retenue.
-
-Les métriques de qualité des modèles, telles que l'accuracy et le F1-score, resteront suivies dans MLflow. Elles ne doivent pas être confondues avec les métriques techniques de supervision.
-
-### 5.3. Tableaux de bord et alertes
-
-Grafana proposera trois vues principales :
-
-- **Infrastructure :** utilisation CPU, mémoire, disque et état des nœuds.
-- **Services MLOps :** disponibilité de MLflow, PostgreSQL et MinIO, état des pods.
-- **Entraînements :** nombre de jobs, durée d'exécution, échecs et consommation des ressources.
-
-Prometheus évaluera des règles d'alerte transmises à Alertmanager. Les premiers scénarios concerneront l'indisponibilité d'un nœud ou d'un service, les pods en échec, une consommation excessive de ressources et les jobs d'entraînement échoués.
-
-Les seuils seront définis à partir des premières mesures du laboratoire. Les alertes seront vérifiées au moyen d'incidents contrôlés.
-
-### 5.4. Mesures de performance — J4
-
-L'observabilité permettra également de collecter les données nécessaires à l'évaluation des performances de la plateforme :
-
-- Consommation CPU et RAM.
-- Utilisation du stockage.
-- Durée des entraînements.
-- Disponibilité des services.
-- Temps de détection des incidents.
-- Surcoût en ressources lié à la supervision.
-
-Une comparaison avec et sans collecte de métriques permettra d'évaluer le coût de l'observabilité sur les ressources disponibles.
-
-## 6. Persistance, sécurité et sauvegardes
-
-PostgreSQL et MinIO disposent de volumes persistants distincts gérés par Longhorn. La configuration des applications, des déploiements, des versions et des règles de supervision sera conservée dans le dépôt Git.
-
-Les précautions suivantes seront appliquées :
-- Les mots de passe et tokens seront conservés dans des Secrets Kubernetes et ne seront jamais déposés dans Git.
-- Les services de stockage resteront accessibles uniquement depuis le réseau interne du cluster.
-- Les accès d'administration seront limités aux utilisateurs autorisés.
-- Les sauvegardes PostgreSQL et MinIO seront conservées sur une cible indépendante de la machine physique.
-- Les procédures de restauration seront testées et documentées.
-- Les données de supervision auront une durée de rétention adaptée aux capacités de stockage.
-
-La réplication Longhorn ne remplace pas une sauvegarde : une panne de la machine physique peut affecter simultanément les trois réplicas.
-
-## 7. Répartition des responsabilités
-
-| Membre | Responsabilité principale | Contributions attendues |
-|---|---|---|
-| Oumayma Ennamous | Infrastructure et déploiement | KVM/libvirt, création des VM, automatisation de l'infrastructure et intégration de la plateforme. |
-| Thanh Tu Vo | Kubernetes, stockage et chaîne ML | K3s, PostgreSQL, MinIO, MLflow, expériences et automatisation des entraînements. |
-| Marwa Boumour | Observabilité | Prometheus, Grafana, Alertmanager, métriques, journaux, tableaux de bord, alertes et mesures de performance. |
-
-Les responsabilités seront coordonnées et validées en groupe. Chaque membre documentera ses choix techniques et fournira les preuves correspondant à ses tâches.
-
-## 8. Jalons et livrables
-
-| Jalon | Date | Objectifs principaux |
-|---|---|---|
-| J1 | 06/11/2026 | Architecture, ADR, registre des risques, plan de travail et répartition des rôles. |
-| J2 | 20/11/2026 | Infrastructure, cluster K3s, PostgreSQL et MinIO avec stockage persistant. |
-| J3 | 15/12/2026 | MLflow opérationnel, expériences comparées et registre de modèles. |
-| Rapport intermédiaire | 18/12/2026 | Documentation des travaux réalisés jusqu'à J3. |
-| J4 | 22/01/2027 | Entraînements automatisés, recherche d'hyperparamètres, analyse et mesures de performance. |
-| Gel | 29/01/2027 | Stabilisation et arrêt des nouvelles fonctionnalités. |
-| J5 | 05/02/2027 | Reconstruction de la plateforme et démonstration de la reproductibilité. |
-| Final | 12/02/2027 | Rapport final et démonstration du projet. |
-
-## 9. Principales décisions et limites
-
-Les décisions techniques sont détaillées dans les ADR associés :
-
-- **ADR-000 :** KVM/libvirt plutôt qu'OpenStack all-in-one, sous réserve de validation des capacités de l'hôte.
-- **ADR-001 :** K3s plutôt que kubeadm, avec trois serveurs et etcd embarqué.
-- **ADR-002 :** PostgreSQL et MinIO pour les stockages MLflow, avec des volumes persistants Longhorn.
-- **ADR-003 :** Prometheus, Grafana et Alertmanager pour l'observabilité ; Loki et Alloy sous condition de ressources.
-
-Les principales limites identifiées concernent les ressources disponibles sur la machine physique, la capacité de stockage, la dépendance à un seul hôte et le coût supplémentaire des composants de supervision.
-
-Des plans de repli sont définis dans les ADR et le registre des risques. Les choix proposés restent soumis à validation et les fonctionnalités ne seront considérées comme opérationnelles qu'après réalisation des tests et dépôt des preuves correspondantes.
+Voir le [registre des risques](../risques.md), le [plan de travail](../plan-travail.md) et la [checklist J1](../jalons/J1-checklist.md).

@@ -181,7 +181,7 @@ Les tests devront être réalisés de manière contrôlée, sans mettre en dange
 
 Aucun de ces critères ne sera déclaré validé avant la réalisation des tests et le dépôt des preuves correspondantes.
 
-
+ 
 ## 8. Conclusion
 
 Le choix de Prometheus, Grafana et Alertmanager fournit un socle cohérent pour superviser les ressources et les services de la plateforme MLOps. Loki et Alloy complètent cette architecture en permettant la centralisation des logs, sous réserve du budget de ressources disponible.

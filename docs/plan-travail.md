@@ -5,7 +5,7 @@
 - Sujet 4 : Plateforme MLOps, MLflow sur Kubernetes
 - Statut : proposé (à valider par les trois membres)
 
-Architecture de référence : KVM/libvirt, trois VM Ubuntu, K3s, Longhorn, PostgreSQL, MinIO, MLflow (voir ADR-000 et la proposition V3). Cette répartition est une proposition, sans présumer d'une validation ni de travaux déjà réalisés par les autres membres.
+Architecture de référence : KVM/libvirt, trois VM Ubuntu, K3s, Longhorn, PostgreSQL, MinIO, MLflow (voir ADR-000 et l’[architecture générale](architecture/architecture-v0.md)). Cette répartition est une proposition, sans présumer d'une validation ni de travaux déjà réalisés par les autres membres.
 
 ## 1. Rôles, suppléances et relectures
 
@@ -90,8 +90,3 @@ Date limite de bascule vers le plan B du socle ou du stockage : à fixer dans AD
 
 Cette liste annonce des livrables ; elle ne fournit pas de commandes supposées déjà opérationnelles.
 
-## 8. Rituels et suivi
-
-- Revue du plan à la fin de chaque jalon (rééquilibrage des rôles si besoin).
-- Créneaux officiels : [à confirmer dans l'emploi du temps] ; hors créneaux, travail sur temps libre.
-- Canal de communication : [à préciser] ; décisions importantes reportées dans le journal ou dans un ADR.
