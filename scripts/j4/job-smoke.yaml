@@ -1,0 +1,50 @@
+# Job de fumée J4 : écrire un run et un artefact dans MLflow depuis un pod du cluster.
+# Image tirée depuis le registry local (192.168.122.53:5000), nécessite
+# setup registry:2 sur k3s-server-1 + registries.yaml sur les 3 nœuds.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mlflow-smoke-j4
+  namespace: mlops
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: mlflow-smoke-j4
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: smoke
+          image: 192.168.122.53:5000/mlops-train:j4-dev
+          imagePullPolicy: Always
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: MLFLOW_TRACKING_URI
+              value: http://mlflow.mlops.svc.cluster.local:5000
+          command: ["python", "-c"]
+          args:
+            - |
+              import mlflow
+              mlflow.set_experiment("j4-smoke-job")
+              with mlflow.start_run(run_name="smoke-job") as run:
+                  mlflow.log_param("origine", "job-kubernetes")
+                  mlflow.log_metric("value", 1.0)
+                  mlflow.log_text("MLflow J4 : artefact depuis un Job", "smoke.txt")
+              print("run_id:", run.info.run_id)
+              p = mlflow.artifacts.download_artifacts(run_id=run.info.run_id, artifact_path="smoke.txt")
+              print("artefact relu :", open(p, encoding="utf-8").read())
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi

@@ -1,0 +1,7 @@
+.venv/
+data/
+mlruns/
+mlartifacts/
+__pycache__/
+*.pyc
+requirements.lock
