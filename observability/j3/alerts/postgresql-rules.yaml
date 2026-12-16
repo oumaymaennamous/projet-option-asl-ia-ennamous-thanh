@@ -1,0 +1,267 @@
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+
+metadata:
+  name: mlops-postgresql-alerts
+  namespace: monitoring
+  labels:
+    release: monitoring
+    app.kubernetes.io/part-of: mlops-observability
+
+spec:
+  groups:
+    - name: mlops.postgresql.rules
+      interval: 60s
+
+      rules:
+
+        # ==================================================
+        # 1. Disponibilite de PostgreSQL Exporter
+        # ==================================================
+
+        - alert: MLOpsPostgresExporterUnavailable
+          expr: |
+            (
+              max(up{
+                namespace="mlops",
+                service="postgres-exporter"
+              }) == 0
+            )
+            or
+            absent(up{
+              namespace="mlops",
+              service="postgres-exporter"
+            })
+          for: 3m
+          labels:
+            severity: critical
+            component: postgresql
+            scope: mlops
+          annotations:
+            summary: "PostgreSQL Exporter indisponible"
+            description: >-
+              Prometheus ne parvient plus a collecter
+              les metriques de PostgreSQL Exporter,
+              ou la cible a disparu.
+              Verifier le pod, le Service et le ServiceMonitor.
+
+        # ==================================================
+        # 2. Disponibilite de PostgreSQL
+        # ==================================================
+
+        - alert: MLOpsPostgresDown
+          expr: |
+            (
+              pg_up{
+                namespace="mlops",
+                service="postgres-exporter"
+              } == 0
+            )
+            and on(namespace, service)
+            (
+              up{
+                namespace="mlops",
+                service="postgres-exporter"
+              } == 1
+            )
+          for: 2m
+          labels:
+            severity: critical
+            component: postgresql
+            scope: mlops
+          annotations:
+            summary: "PostgreSQL inaccessible"
+            description: >-
+              PostgreSQL Exporter est accessible,
+              mais ne parvient plus a communiquer
+              avec la base de donnees PostgreSQL.
+              Verifier la base, le reseau et l'authentification.
+
+        # ==================================================
+        # 3. Erreur de collecte SQL
+        # ==================================================
+
+        - alert: MLOpsPostgresScrapeError
+          expr: |
+            (
+              pg_exporter_last_scrape_error{
+                namespace="mlops",
+                service="postgres-exporter"
+              } > 0
+            )
+            and on(namespace, service)
+            (
+              pg_up{
+                namespace="mlops",
+                service="postgres-exporter"
+              } == 1
+            )
+          for: 3m
+          labels:
+            severity: warning
+            component: postgresql
+            scope: mlops
+          annotations:
+            summary: "Erreur de collecte PostgreSQL"
+            description: >-
+              Une erreur est survenue pendant la collecte
+              des metriques internes de PostgreSQL.
+              Consulter les journaux de l'exporter.
+
+        # ==================================================
+        # 4. Echec d'un collecteur SQL
+        # ==================================================
+
+        - alert: MLOpsPostgresCollectorFailure
+          expr: |
+            (
+              pg_scrape_collector_success{
+                namespace="mlops",
+                service="postgres-exporter"
+              } == 0
+            )
+            and on(namespace, service)
+            (
+              pg_up{
+                namespace="mlops",
+                service="postgres-exporter"
+              } == 1
+            )
+          for: 3m
+          labels:
+            severity: warning
+            component: postgresql
+            scope: mlops
+          annotations:
+            summary: "Collecteur SQL en echec"
+            description: >-
+              Le collecteur {{ $labels.collector }}
+              ne parvient plus a recuperer ses metriques.
+              Verifier les permissions et les journaux
+              de PostgreSQL Exporter.
+
+        # ==================================================
+        # 5. Saturation des connexions - Warning
+        # ==================================================
+
+        - alert: MLOpsPostgresHighConnections
+          expr: |
+            (
+              100 *
+              sum(pg_stat_database_numbackends{
+                namespace="mlops",
+                service="postgres-exporter"
+              })
+              /
+              max(pg_settings_max_connections{
+                namespace="mlops",
+                service="postgres-exporter"
+              })
+            ) >= 70
+            and
+            (
+              100 *
+              sum(pg_stat_database_numbackends{
+                namespace="mlops",
+                service="postgres-exporter"
+              })
+              /
+              max(pg_settings_max_connections{
+                namespace="mlops",
+                service="postgres-exporter"
+              })
+            ) < 90
+          for: 5m
+          labels:
+            severity: warning
+            component: postgresql
+            scope: mlops
+          annotations:
+            summary: "Nombre eleve de connexions PostgreSQL"
+            description: >-
+              L'utilisation des connexions PostgreSQL
+              atteint {{ printf "%.2f" $value }} %.
+              Verifier les connexions MLflow et les sessions SQL.
+
+        # ==================================================
+        # 6. Saturation des connexions - Critical
+        # ==================================================
+
+        - alert: MLOpsPostgresCriticalConnections
+          expr: |
+            100 *
+            sum(pg_stat_database_numbackends{
+              namespace="mlops",
+              service="postgres-exporter"
+            })
+            /
+            max(pg_settings_max_connections{
+              namespace="mlops",
+              service="postgres-exporter"
+            })
+            >= 90
+          for: 3m
+          labels:
+            severity: critical
+            component: postgresql
+            scope: mlops
+          annotations:
+            summary: "Saturation critique des connexions"
+            description: >-
+              L'utilisation des connexions PostgreSQL
+              atteint {{ printf "%.2f" $value }} %.
+              La base risque de refuser de nouvelles connexions.
+
+        # ==================================================
+        # 7. Detection des interblocages
+        # ==================================================
+
+        - alert: MLOpsPostgresDeadlock
+          expr: |
+            increase(pg_stat_database_deadlocks{
+              namespace="mlops",
+              service="postgres-exporter",
+              datname="mlflow"
+            }[5m]) > 0
+          labels:
+            severity: warning
+            component: postgresql
+            scope: mlops
+          annotations:
+            summary: "Interblocage PostgreSQL detecte"
+            description: >-
+              Au moins un nouvel interblocage a ete detecte
+              dans la base MLflow au cours des 5 dernieres minutes.
+              Examiner les transactions concurrentes
+              et les journaux PostgreSQL.
+
+        # ==================================================
+        # 8. Saturation du volume persistant
+        # ==================================================
+
+        - alert: MLOpsPostgresDiskSpaceLow
+          expr: |
+            100 *
+            kubelet_volume_stats_used_bytes{
+              namespace="mlops",
+              persistentvolumeclaim="data-postgres-0"
+            }
+            /
+            kubelet_volume_stats_capacity_bytes{
+              namespace="mlops",
+              persistentvolumeclaim="data-postgres-0"
+            }
+            > 80
+          for: 5m
+          labels:
+            severity: warning
+            component: postgresql
+            scope: mlops
+          annotations:
+            summary: "Espace disque PostgreSQL faible"
+            description: >-
+              Le volume persistant PostgreSQL est utilise
+              a {{ printf "%.2f" $value }} %.
+              Verifier la croissance de la base
+              et la capacite du volume Longhorn.
