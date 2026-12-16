@@ -1,0 +1,52 @@
+# scripts/j4/job-training.yaml — Template Job J4 (grille hyperparamètres).
+# Substitution par grille.sh via env vars JOB_NAME, MODEL, extra args.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __JOB_NAME__
+  namespace: mlops
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 900
+  ttlSecondsAfterFinished: 7200
+  template:
+    metadata:
+      labels:
+        app: mlops-grid-j4
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: train
+          image: 192.168.122.53:5000/mlops-train:j4-dev
+          imagePullPolicy: Always
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: MLFLOW_TRACKING_URI
+              value: http://mlflow.mlops.svc.cluster.local:5000
+            - name: OMP_NUM_THREADS
+              value: "2"
+            - name: OPENBLAS_NUM_THREADS
+              value: "2"
+            - name: MKL_NUM_THREADS
+              value: "2"
+          args:
+            - "src/train.py"
+            - "--dataset", "churn"
+            - "--model", "__MODEL__"
+            - "--seeds", "42,123,2026"
+            - "--split-seed", "42"
+            - "--n-jobs", "2"
+            - "--experiment", "p4-churn"
+            - "__EXTRA_ARGS__"
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              memory: 640Mi

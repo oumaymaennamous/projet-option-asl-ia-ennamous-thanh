@@ -149,12 +149,14 @@ def build_preprocessor() -> ColumnTransformer:
     )
 
 
-def build_model(dataset: str, name: str, seed: int):
-    """Construit une Pipeline complète intégrant le prétraitement (R10)."""
+def build_model(dataset: str, name: str, seed: int, hp: dict | None = None):
+    """Construit une Pipeline complète. hp contient les hyperparamètres du modèle."""
+    hp = hp or {}
+    n_jobs = hp.get("n_jobs", -1)
     if dataset == "housing":
         if name == "rf":
             return RandomForestRegressor(
-                n_estimators=100, random_state=seed, n_jobs=-1
+                n_estimators=100, random_state=seed, n_jobs=n_jobs
             )
         if name == "ridge":
             return Pipeline(
@@ -165,10 +167,10 @@ def build_model(dataset: str, name: str, seed: int):
         if name == "rf":
             clf = RandomForestClassifier(
                 n_estimators=200,
-                max_depth=10,
-                min_samples_leaf=5,
+                max_depth=hp.get("rf_max_depth", 10),
+                min_samples_leaf=hp.get("rf_min_samples_leaf", 5),
                 random_state=seed,
-                n_jobs=-1,
+                n_jobs=n_jobs,
                 class_weight="balanced",
             )
             return Pipeline([("preprocessor", pre), ("model", clf)])
@@ -177,6 +179,7 @@ def build_model(dataset: str, name: str, seed: int):
                 max_iter=1000,
                 random_state=seed,
                 class_weight="balanced",
+                C=hp.get("logreg_C", 1.0),
             )
             return Pipeline([("preprocessor", pre), ("model", clf)])
     raise ValueError(f"model {name!r} incompatible with dataset {dataset!r}")
@@ -206,7 +209,7 @@ def evaluate_churn(model, X_eval: pd.DataFrame, y_eval: pd.Series, prefix: str) 
 def run_housing(args):
     mlflow.set_experiment(args.experiment or "p3-baseline")
     Xtr, Xte, ytr, yte = load_housing(args.seed, 0.2)
-    model = build_model("housing", args.model, args.seed)
+    model = build_model("housing", args.model, args.seed, hp={"n_jobs": args.n_jobs})
     model.fit(Xtr, ytr)
     pred = model.predict(Xte)
     metrics = {
@@ -216,7 +219,14 @@ def run_housing(args):
     sig = infer_signature(Xtr, model.predict(Xtr))
     run_name = f"EXP-J3-housing-{args.model}-seed{args.seed}"
     with mlflow.start_run(run_name=run_name):
-        mlflow.log_params({"dataset": "housing", "model": args.model, "seed": args.seed})
+        mlflow.log_params(
+            {
+                "dataset": "housing",
+                "model": args.model,
+                "seed": args.seed,
+                "n_jobs": args.n_jobs,
+            }
+        )
         for k, v in metrics.items():
             mlflow.log_metric(k, v)
         log_kwargs = {"name": "model", "signature": sig, "input_example": Xtr.head(3)}
@@ -244,10 +254,16 @@ def run_churn_campaign(args):
 
     results_by_model: dict[str, list[dict]] = {m: [] for m in models_to_run}
     commit = git_commit()
+    hp = {
+        "n_jobs": args.n_jobs,
+        "rf_max_depth": args.rf_max_depth,
+        "rf_min_samples_leaf": args.rf_min_samples_leaf,
+        "logreg_C": args.logreg_C,
+    }
 
     for model_name in models_to_run:
         for seed in seeds:
-            pipe = build_model("churn", model_name, seed)
+            pipe = build_model("churn", model_name, seed, hp=hp)
             pipe.fit(X_train, y_train)
 
             val_metrics = evaluate_churn(pipe, X_val, y_val, prefix="val")
@@ -262,6 +278,10 @@ def run_churn_campaign(args):
                         "seed": seed,
                         "split_seed": args.split_seed,
                         "split_ratio": "60/20/20",
+                        "n_jobs": args.n_jobs,
+                        "rf_max_depth": args.rf_max_depth,
+                        "rf_min_samples_leaf": args.rf_min_samples_leaf,
+                        "logreg_C": args.logreg_C,
                         "n_train": len(X_train),
                         "n_val": len(X_val),
                         "n_test": len(X_test),
@@ -459,6 +479,30 @@ def main():
         help="Liste de graines séparées par des virgules (défaut: 42,123,2026)",
     )
     parser.add_argument("--split-seed", type=int, default=42)
+    parser.add_argument(
+        "--n-jobs",
+        type=int,
+        default=-1,
+        help="n_jobs pour RandomForest (-1 = tous les cœurs, 2 pour container)",
+    )
+    parser.add_argument(
+        "--rf-max-depth",
+        type=int,
+        default=10,
+        help="RandomForest max_depth (défaut J3 = 10)",
+    )
+    parser.add_argument(
+        "--rf-min-samples-leaf",
+        type=int,
+        default=5,
+        help="RandomForest min_samples_leaf (défaut J3 = 5)",
+    )
+    parser.add_argument(
+        "--logreg-C",
+        type=float,
+        default=1.0,
+        help="LogisticRegression C (défaut J3 = 1.0)",
+    )
     parser.add_argument("--experiment", default=None)
     parser.add_argument("--registered-model-name", default="telco-churn")
     parser.add_argument(

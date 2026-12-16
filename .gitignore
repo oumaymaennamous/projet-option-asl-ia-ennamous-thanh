@@ -13,6 +13,8 @@ mlflow.db
 # Datasets locaux (téléchargés, non versionnés)
 ml/data/*
 !ml/data/.gitkeep
+ml/mlflow-j4.db
+ml/mlartifacts-j4/
 
 # Secrets et identifiants : ne jamais versionner
 .env
