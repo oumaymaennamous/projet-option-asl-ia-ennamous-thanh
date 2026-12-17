@@ -346,70 +346,131 @@ Le script d'installation vérifie la résolution DNS sur les 3 VM, installe Helm
 
 ### 4.8 Observabilité J3 (Marwa Boumour)
 
- 
+Conformément à l'ADR-003 du J1, le J3 vise à **détecter, localiser et anticiper les anomalies** des services MLOps, des Jobs et du cluster. Le dimensionnement tient compte de trois VM de 3 Gio totalisant 6 vCPU sur un hôte de 4 CPU logiques.
 
-**Socle déployé (rapporté au journal du 15/12 et au README d'observabilité) :**
+#### 4.8.1 Architecture et dimensionnement du socle
 
-| Composant | Détail |
+Initiée le 27/11, l'installation du chart Helm `kube-prometheus-stack 94.1.0` (app v0.95.2, release `monitoring`) dans un namespace dédié privilégie une pile intégrée et reproductible plutôt que des installations indépendantes.
+
+```mermaid
+flowchart LR
+    subgraph M["Namespace mlops"]
+        PG["PostgreSQL"] --> PE["PostgreSQL Exporter"]
+        MI["MinIO · API métriques native"]
+        MF["MLflow · /health"]
+        JB["Jobs Kubernetes"]
+    end
+    subgraph K["Cluster K3s"]
+        CA["Kubelet / cAdvisor"]
+        API["API Kubernetes"]
+    end
+    subgraph O["Namespace monitoring"]
+        KSM["Kube State Metrics"]
+        NE["Node Exporter"]
+        SM["ServiceMonitor / Probe"]
+        BB["Blackbox Exporter"]
+        P["Prometheus"]
+        G["Grafana · 6 dashboards"]
+        A["Alertmanager"]
+        SM --> P
+        BB --> P
+        P -->|"PromQL"| G
+        P -->|"Alertes évaluées"| A
+    end
+    PE --> SM
+    MI --> SM
+    BB -.->|"Sonde HTTP"| MF
+    JB -.->|"État des objets"| KSM
+    JB -.->|"CPU / RAM des pods"| CA
+    KSM --> P
+    CA --> P
+    NE --> P
+    API --> P
+```
+
+*Figure — Architecture fonctionnelle de l'observabilité au J3.*
+
+| Décision technique | Justification et compromis |
 |---|---|
-| Chart | `kube-prometheus-stack` version `94.1.0` dans le namespace `monitoring` |
-| Prometheus | 1 réplica, rétention `5d`, `retentionSize: 2GB`, scrape/evaluation `60s`, PVC `local-path` 3 Gio ; requests 200m/512Mi, limits 500m/1280Mi, affinité `k3s-server-2` (préférence) |
-| Grafana | 1 réplica, sans PVC (dashboards provisionnés par le chart), affinité `k3s-server-1` (préférence) ; requests 100m/128Mi, limits 500m/384Mi |
-| Alertmanager | 1 réplica, requests 50m/64Mi, limits 200m/128Mi |
-| Prometheus Operator | requests 50m/64Mi, limits 200m/128Mi |
-| Node Exporter / KSM | DaemonSet / Deployment avec ressources bornées |
+| Prometheus : 1 réplica, collecte et évaluation toutes les 60 s | Limiter la charge sur le CPU et le réseau ; résolution suffisante pour une supervision courante, mais moins adaptée aux événements très courts. |
+| Rétention 5 jours / 2 GB, PVC `local-path` de 3 Gio | Borner le stockage des séries temporelles et éviter des écritures répliquées supplémentaires ; historique limité et absence de reprise transparente sur un autre nœud. |
+| Prometheus : requests 200m/512Mi, limits 500m/1280Mi ; Grafana : requests 100m/128Mi, limits 500m/384Mi | Encadrer la consommation des principaux composants ; préférer leur répartition sur les nœuds 2 et 1 respectivement, sans imposer de placement fixe. |
+| Grafana et Alertmanager : 1 réplica chacun ; Grafana sans PVC | Réduire l'empreinte du socle. Dashboards déclaratifs et reprovisionnables depuis les ConfigMaps ; pas de haute disponibilité de la pile de monitoring. |
 
-Pods observés le 15/12 dans `monitoring` (tous `Running`) : Prometheus (`2/2`), Grafana (`3/3`), Alertmanager (`2/2`), kube-prometheus-operator, 3 node-exporters, blackbox-exporter (2j15h).
+Les valeurs Helm et manifestes de [`observability/j3/`](../observability/j3/) sont validés avant installation ; les pods et cibles Prometheus sont vérifiés après déploiement.
 
-**Instrumentation :**
+#### 4.8.2 Instrumentation, indicateurs et tableaux de bord
 
-- **PostgreSQL** : PostgreSQL Exporter avec compte SQL dédié à droits limités.
-- **MinIO** : API Prometheus native, utilisateur dédié et token dans un Secret Kubernetes.
-- **MLflow** : Blackbox Exporter via une sonde HTTP `Probe` (`mlops-mlflow-health`, `http://mlflow.mlops.svc:5000/health`, module `mlflow_health`, intervalle 60s) + métriques Kubernetes.
-- **Jobs Kubernetes** : Kube State Metrics et cAdvisor.
-- **Infrastructure** : Node Exporter, KSM, métriques API Kubernetes (PSI CPU/IO/mémoire, CPU steal, stabilité Longhorn, etc.).
+La collecte privilégie les métriques natives, complétées lorsque nécessaire par des exporters et Kubernetes. Elle distingue la santé du collecteur de celle du service.
 
-**Tableaux de bord (6 fichiers JSON versionnés, 236 panneaux) :**
+| Composant | Choix de collecte et indicateurs utiles au diagnostic | Dashboard / panneaux | Alertes |
+|---|---|---:|---:|
+| PostgreSQL | Exporter avec compte SQL à droits limités. `up` vérifie la collecte, `pg_up` la connexion à la base ; connexions, transactions, cache, verrous, taille et PVC. | `postgresql.json` / 32 | 8 |
+| MinIO | API Prometheus native, authentification par utilisateur dédié et token dans un Secret Kubernetes. Santé du cluster, disques, capacité, activité S3 et erreurs. | `minio.json` / 49 | 7 |
+| MLflow | Blackbox Exporter : Probe HTTP sur `/health` toutes les 60 s avec contrôle du contenu de réponse. Distinction `up` / `probe_success`, durée de sonde, réplicas, CPU/RAM, redémarrages et OOMKilled via Kubernetes. | `mlflow.json` / 57 | 8 |
+| Jobs d'entraînement | KSM pour les états et durées des Jobs ; cAdvisor pour les ressources des pods associés par `kube_pod_owner`. Collecte réutilisable pour les futurs entraînements exécutés en Jobs dans `mlops`. | `jobs.json` / 27 | 2 |
+| Infrastructure | Node Exporter, KSM et API Kubernetes : CPU/RAM, PSI, CPU steal, stockage, redémarrages Longhorn et disponibilité de la collecte API. | `cluster.json` / 33 | 7 |
+| Vue globale | Synthèse de la disponibilité des services, des Jobs, des ressources, des volumes et des alertes actives ; orientation vers le diagnostic détaillé. | `global.json` / 38 | — |
+| **Total** | **6 dashboards personnalisés** | **236** | **32** |
 
-| Dashboard | Panneaux |
-|---|---|
-| `global.json` — MLOps - Global Overview | 38 |
-| `postgresql.json` — PostgreSQL | 32 |
-| `minio.json` — MinIO | 49 |
-| `mlflow.json` — MLflow | 57 |
-| `jobs.json` — Kubernetes Jobs | 27 |
-| `cluster.json` — Cluster Diagnostics | 33 |
+Les générateurs Python, ConfigMaps et scripts `installer-dashboards.sh` / `installer-alerts.sh` permettent de reconstruire la supervision sans configuration manuelle. Après `--dry-run`, les requêtes sont validées auprès de Prometheus : 61/61 requêtes MLflow retournent des données finies, et les 19 requêtes Jobs s'exécutent sans erreur (5 sans données instantanées après la fin du Job).
 
-**Alertes (32 règles personnalisées versionnées, + 134 natives = 166) :**
+![Vue globale des services et qualité de collecte](jalons/preuves/j3-obs-global.png)
 
-| Fichier | Nombre de règles | Exemples d'alertes |
+*Figure OBS-1 — Vue globale du 14/12 : les trois services sont UP et les trois nœuds Ready, alors que seuls deux serveurs API sont collectés et une cible Prometheus est DOWN. Santé applicative et qualité de collecte sont ainsi distinguées.*
+
+#### 4.8.3 Alerting et analyse de la contention
+
+Les 32 règles PromQL personnalisées sont organisées dans cinq groupes (`postgresql`, `minio`, `mlflow`, `jobs`, `cluster`) : disponibilité, saturation, erreurs et stabilité. Au 14/12, l'API Prometheus confirme **5/5 groupes chargés, 32/32 règles saines**, sur 166 règles au total, incluant celles du chart.
+
+Les seuils ont été éclairés par une analyse sur 24 h (289 mesures espacées de 5 min). Sur `k3s-server-2`, le 95e percentile (P95) de la pression CPU (PSI) atteint 23,22 % et celui de la RAM 90,35 % ; 35,29 % des points dépassent 85 % de RAM. Ces observations motivent le suivi de la contention CPU/I/O et du CPU steal, au-delà de l'utilisation CPU.
+
+Exemples de seuils : CPU PSI > 25 %, CPU steal > 8 %, pression I/O > 10 %, RAM > 85 %, redémarrages Longhorn ≥ 5/15 min. Les durées de qualification distinguent `pending` et `firing`, pour limiter les alertes transitoires. Ces signaux indiquent une contention possible, sans prouver une cause racine unique.
+
+![Diagnostic de la contention sur les trois nœuds](jalons/preuves/j3-obs-cluster.png)
+
+*Figure OBS-2 — Diagnostic du 14/12 : CPU steal, pression CPU, mémoire et I/O permettent de rechercher une contention liée aux ressources partagées.*
+
+#### 4.8.4 Validation par scénarios contrôlés
+
+Quatre tests contrôlés vérifient la détection des symptômes sans provoquer de panne générale. Les preuves ci-dessous documentent les états observés dans Grafana et les sorties des scripts versionnés dans `observability/j3/tests/`.
+
+| Scénario simulé | Signal ou critère de validation | Script |
 |---|---|---|
-| `postgresql-rules.yaml` | 8 | indisponibilité, connexions, stockage, erreurs |
-| `minio-rules.yaml` | 7 | indisponibilité, capacité, erreurs disque |
-| `mlflow-rules.yaml` | 8 | `MLOpsMlflowProbeCollectionUnavailable`, `MLOpsMlflowHealthProbeFailed`, latence > 500 ms, réplicas indisponibles, mémoire ≥ 80 %/90 %, redémarrage, OOMKilled récent |
-| `jobs-rules.yaml` | 2 | échec de Job, etc. |
-| `cluster-rules.yaml` | 7 | contention CPU PSI > 25 %, CPU steal > 8 %, pression I/O > 10 %, mémoire > 85 %, redémarrages Longhorn ≥ 5/15 min, échecs de collecte API, perte totale de collecte API |
-| **Total** | **32** | |
+| PostgreSQL : perte de connexion SQL depuis l'exporter | `pg_up` passe à 0 alors que l'exporter peut rester joignable (`up=1`) ; alerte `MLOpsPostgresDown`. Ce test cible la connectivité SQL, non une panne physique de la base. | `tester-postgres-down.sh` |
+| MinIO : interruption temporaire de la collecte d'un endpoint | Détection de la perte de métriques (`MLOpsMinioMetricsUnavailable`) ; distinction entre perte d'observabilité et panne réelle du service S3. | `tester-minio-metrics.py` |
+| MLflow : sonde temporairement dirigée vers `/version` | HTTP 200 mais contenu invalide pour la sonde de santé ; `probe_success=0`, alerte `MLOpsMlflowHealthProbeFailed`. Validation plus robuste qu'un simple contrôle du code HTTP. | `tester-mlflow-health.py` |
+| Jobs : comparaison d'un Job synthétique réussi et d'un Job en échec volontaire | États Complete/Failed, durée et ressources du Job réussi ; alerte `MLOpsJobFailed` pour le Job échoué. | `tester-job-failure.py` |
 
-**Tests fonctionnels rapportés** (scripts versionnés dans `observability/j3/tests/` ; résultats présentés comme validés dans le README et le journal du 15/12) :
+Le 14/12, le Job réussi dure 299 s et ses métriques CPU/RAM sont retrouvées historiquement. Pour le Job échoué, l'alerte passe à `firing` dans Prometheus et `active` dans Alertmanager, puis disparaît des deux API après nettoyage. Récepteur `null` : la réception est vérifiée, pas la notification externe.
 
-| Composant | Scénario | Script |
-|---|---|---|
-| PostgreSQL | Simulation d'une perte de connexion SQL depuis l'exporter | `tester-postgres-down.sh` |
-| MinIO | Interruption temporaire de la collecte d'un endpoint | `tester-minio-metrics.py` |
-| MLflow | Réponse HTTP 200 avec contenu non conforme (cible temporairement `/version`) | `tester-mlflow-health.py` |
-| Jobs Kubernetes | Job de test terminant en échec (`observability-test-failure`, `observability-test-success`) | `tester-job-failure.py` |
+**Preuves visuelles des tests.** Les figures regroupent des extraits de captures originales du J3, pris à des instants successifs des tests ; aucune valeur n’a été reconstituée.
 
-Des pods de test `observability-test-success-f5q95` (Completed) et `observability-test-failure-r6t7m` (Error) sont observés le 14/12 sur `k3s-server-3`, cohérents avec l'exécution des tests. Les alertes d'infrastructure sont validées syntaxiquement/déployées et des états `Pending` naturels ont été observés (pression I/O, mémoire). **Aucune panne volontaire de VM ou de nœud n'a été provoquée.**
+![PostgreSQL : perte de connexion SQL et déclenchement de l’alerte](jalons/preuves/j3-obs-test-postgresql.png)
 
-**Scripts d'installation et de validation :** `installer-monitoring.sh`, `configurer-postgres-exporter.sh`, `installer-mlflow-monitoring.sh`, `configurer-minio-monitoring.sh`, `generer-dashboard-*.py`, `installer-dashboards.sh`, `installer-alerts.sh`, `releve-memoire.sh`, etc. Les scripts d'installation des dashboards et règles prévoient un dry-run avant `--apply`.
+*Figure OBS-3 — 05/12 — L’exporter reste joignable (`up=1`) mais la connexion SQL échoue (`pg_up=0`). L’alerte passe de pending à firing ; Alertmanager reçoit une alerte.*
 
-**Limites observabilité :**
+![MinIO : collecte dégradée alors que le service reste disponible](jalons/preuves/j3-obs-test-minio.png)
 
-- Loki et Alloy ne sont **pas déployés** (reportés, décision à valider par l'encadrant) ; logs consultés via `kubectl logs`.
-- Les Jobs testés sont synthétiques, pas de vrais entraînements ML (J4).
-- Pas de capture d'écran Grafana/Alertmanager versée dans `docs/jalons/preuves/` : les preuves versionnées sont les manifestes, scripts et tests ; les états de pods sont rapportés aux journaux.
-- La pile consomme une part importante de la RAM (Prometheus ~888 Mi, Grafana ~529 Mi) et rapproche le cluster de ses limites (R1/R12) ; l'exercice de panne est reporté.
+*Figure OBS-4 — 12/12 — Trois endpoints sur quatre restent collectés ; MinIO reste UP et ready. L’alerte de collecte passe de pending à firing et est reçue par Alertmanager.*
+
+![MLflow : échec de la sonde malgré un code HTTP 200](jalons/preuves/j3-obs-test-mlflow.png)
+
+*Figure OBS-5 — 12/12 — Le HTTP 200 et le réplica disponible ne suffisent pas : la sonde échoue sur le contenu attendu et la règle dédiée apparaît en firing.*
+
+![Jobs Kubernetes : réussite, échec et alerte](jalons/preuves/j3-obs-test-jobs.png)
+
+*Figure OBS-6 — 14/12 — Un Job synthétique réussi et un Job échoué sont distingués ; pour ce dernier, l’alerte évolue de pending à firing, puis Alertmanager en reçoit une.*
+
+#### 4.8.5 Bilan, limites et décisions pour la suite
+
+Le J3 livre une supervision reproductible dont les indicateurs et alertes répondent à des scénarios de défaillance identifiés.
+
+- La sonde MLflow vérifie la disponibilité HTTP ; elle ne mesure pas les performances internes du Tracking Server ni le succès de toutes les opérations de tracking.
+- Les Jobs de validation sont synthétiques : aucune validation d'un véritable entraînement Kubernetes ni mesure de performance sous cette charge n'est revendiquée au J3.
+- Des états `pending` d'infrastructure sont observés naturellement. Aucune panne volontaire de VM : les relevés du 15/12 (Prometheus ~888 Mio, Grafana ~529 Mio) justifient des tests prudents et un suivi du coût de la supervision.
+- À la clôture du J3, les journaux restent accessibles via `kubectl logs` ; Loki/Alloy, la corrélation métriques-journaux, les tests réels et les mesures de performance sont réservés au J4.
+- Sources intégrées à `main` via PR #3 (`8ce8ba9`, 15/12), après le tag `j3`. Les six figures OBS-1 à OBS-6 sont référencées dans ce rapport et sont à verser dans `docs/jalons/preuves/` ; l’inventaire initial des preuves est conservé.
 
 ### 4.9 Preuves et captures J3
 
