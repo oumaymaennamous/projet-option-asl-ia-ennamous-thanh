@@ -21,8 +21,8 @@ spec:
         runAsUser: 10001
       containers:
         - name: smoke
-          image: 192.168.122.53:5000/mlops-train:j4-dev
-          imagePullPolicy: Always
+          image: localhost/mlops-train:j4-dev
+          imagePullPolicy: Never
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

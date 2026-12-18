@@ -1,5 +1,5 @@
 # scripts/j4/job-training.yaml — Template Job J4 (grille hyperparamètres).
-# Substitution par grille.sh via env vars JOB_NAME, MODEL, extra args.
+# Substitution par grille.sh via __JOB_NAME__ et __ARGS__.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -20,8 +20,8 @@ spec:
         runAsUser: 10001
       containers:
         - name: train
-          image: 192.168.122.53:5000/mlops-train:j4-dev
-          imagePullPolicy: Always
+          image: localhost/mlops-train:j4-dev
+          imagePullPolicy: Never
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -35,15 +35,7 @@ spec:
               value: "2"
             - name: MKL_NUM_THREADS
               value: "2"
-          args:
-            - "src/train.py"
-            - "--dataset", "churn"
-            - "--model", "__MODEL__"
-            - "--seeds", "42,123,2026"
-            - "--split-seed", "42"
-            - "--n-jobs", "2"
-            - "--experiment", "p4-churn"
-            - "__EXTRA_ARGS__"
+          args: __ARGS__
           resources:
             requests:
               cpu: 250m
