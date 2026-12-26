@@ -20,8 +20,8 @@ spec:
         runAsUser: 10001
       containers:
         - name: train
-          image: localhost/mlops-train:j4-dev
-          imagePullPolicy: Never
+          image: ghcr.io/oumaymaennamous/mlops-training-j4:j4
+          imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

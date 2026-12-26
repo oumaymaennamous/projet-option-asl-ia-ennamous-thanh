@@ -1,6 +1,6 @@
 # Job de fumée J4 : écrire un run et un artefact dans MLflow depuis un pod du cluster.
-# Image tirée depuis le registry local (192.168.122.53:5000), nécessite
-# setup registry:2 sur k3s-server-1 + registries.yaml sur les 3 nœuds.
+# Image construite et publiée par la CI (.github/workflows/ci-j4.yml) vers GHCR.
+# Si le paquet GHCR est privé, créer un imagePullSecret (ghcr-pull) et l'ajouter au pod.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -21,8 +21,8 @@ spec:
         runAsUser: 10001
       containers:
         - name: smoke
-          image: localhost/mlops-train:j4-dev
-          imagePullPolicy: Never
+          image: ghcr.io/oumaymaennamous/mlops-training-j4:j4
+          imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:

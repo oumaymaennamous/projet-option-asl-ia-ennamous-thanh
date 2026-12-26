@@ -2,10 +2,13 @@
 # Base : tag de patch, non épinglé par digest (limite connue, cf. R6/J5).
 FROM docker.io/library/python:3.12.10-slim
 
+ARG GIT_COMMIT=unknown
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    GIT_COMMIT=${GIT_COMMIT}
 
 RUN useradd --create-home --uid 10001 trainer
 WORKDIR /app
