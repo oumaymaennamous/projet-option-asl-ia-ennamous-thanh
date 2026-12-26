@@ -25,20 +25,23 @@ ghcr.io/oumaymaennamous/mlops-training-j4:<sha-du-commit>
 
 - Une **Pull Request** exécute validation + build + smoke test, **sans publier** l'image.
 - Un **push sur `main`** (ou `workflow_dispatch` sur `main`) publie l'image.
-- Relever le digest du push CI (`docker inspect` ou résumé du workflow), le noter dans `versions.yaml` et le journal, puis remplacer idéalement `:j4` par `@sha256:<digest>` dans les manifestes avant les mesures définitives.
+- Les manifestes épinglent le digest `sha256:25a0007f…e41f1` dans `versions.yaml` (`j4.training_image`).
 
-**Accès au registre** : le paquet GHCR est privé par défaut. Soit le rendre public
-(GitHub → Packages → `mlops-training-j4` → Settings → Change visibility → Public),
-soit créer un secret et l'ajouter dans `imagePullSecrets` du pod :
+**Accès au registre (méthode retenue : paquet privé)** : le paquet GHCR reste privé.
+Créer un **PAT classique limité au scope `read:packages`** (expiration courte), puis un
+Secret Kubernetes non versionné dans `mlops` ; les manifests le référencent via
+`imagePullSecrets: [{name: ghcr-pull}]` :
 
 ```bash
-kubectl -n mlops create secret docker-registry ghcr-pull \
+sudo -n k3s kubectl -n mlops create secret docker-registry ghcr-pull \
   --docker-server=ghcr.io \
-  --docker-username=<utilisateur> \
-  --docker-password=<PAT avec read:packages>
+  --docker-username=oumaymaennamous \
+  --docker-password="<PAT read:packages>"
 ```
 
-Plan B sans GHCR : `docker save` de l'image puis `ctr images import` sur les 3 nœuds.
+Ne jamais committer ce Secret ni le PAT. Alternative encore plus restrictive : pré-tirer
+l'image sur les 3 nœuds avec un jeton temporaire puis supprimer le jeton (plan B :
+`docker save` / `ctr images import`).
 
 Build local (sans cluster) :
 

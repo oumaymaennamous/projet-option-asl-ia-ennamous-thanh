@@ -16,12 +16,14 @@ spec:
         app: mlflow-smoke-j4
     spec:
       restartPolicy: Never
+      imagePullSecrets:
+        - name: ghcr-pull
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
       containers:
         - name: smoke
-          image: ghcr.io/oumaymaennamous/mlops-training-j4:j4
+          image: ghcr.io/oumaymaennamous/mlops-training-j4@sha256:25a0007fd2ad6ad367d1b1ed39987e01f22f4724b94f8b98db2f08fa7a6e41f1
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false

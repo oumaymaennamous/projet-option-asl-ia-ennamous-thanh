@@ -43,6 +43,12 @@ ml:
   sqlalchemy: "2.0.28"
   # Vérifié le 2026-11-05 avec pip freeze (Windows, venv ml/.venv) ;
 
+j4:
+  training_image: "ghcr.io/oumaymaennamous/mlops-training-j4@sha256:25a0007fd2ad6ad367d1b1ed39987e01f22f4724b94f8b98db2f08fa7a6e41f1"
+  training_image_digest: "sha256:25a0007fd2ad6ad367d1b1ed39987e01f22f4724b94f8b98db2f08fa7a6e41f1" # GHCR, poussé par CI sur main (2026-12-26)
+  training_image_build: "GitHub Actions .github/workflows/ci-j4.yml (main)"
+  image_pull_secret: "ghcr-pull" # Secret kubernetes.io/dockerconfigjson (namespace mlops, non versionné ; PAT read:packages)
+
 extensions:
   kserve: "à vérifier (après J3)"
   streamlit: "à vérifier (après J3)"
