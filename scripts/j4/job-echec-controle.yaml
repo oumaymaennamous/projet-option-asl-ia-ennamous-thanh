@@ -1,0 +1,72 @@
+# Job d'échec contrôlé J4 — valide l'alerte MLOpsJobFailed avec la vraie image d'entraînement.
+# Argument --dataset invalide : le Job doit échouer (backoffLimit 0, restartPolicy Never).
+# À supprimer après collecte des logs et de la résolution de l'alerte.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: j4-echec-controle-
+  namespace: mlops
+  labels:
+    app: mlops-echec-controle-j4
+spec:
+  completions: 1
+  parallelism: 1
+  backoffLimit: 0
+  activeDeadlineSeconds: 180
+  ttlSecondsAfterFinished: 7200
+  template:
+    metadata:
+      labels:
+        app: mlops-echec-controle-j4
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: echec-controle
+          image: ghcr.io/oumaymaennamous/mlops-training-j4:j4
+          imagePullPolicy: IfNotPresent
+          args:
+            - src/train.py
+            - --dataset
+            - invalide
+          env:
+            - name: OMP_NUM_THREADS
+              value: "1"
+            - name: OPENBLAS_NUM_THREADS
+              value: "1"
+            - name: MKL_NUM_THREADS
+              value: "1"
+            - name: NUMEXPR_NUM_THREADS
+              value: "1"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
